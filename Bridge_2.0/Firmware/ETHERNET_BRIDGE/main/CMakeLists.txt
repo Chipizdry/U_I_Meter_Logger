@@ -38,14 +38,19 @@ idf_component_register(
         lwip 
         efuse
         driver
+        esp_driver_uart
+        esp_driver_gpio
         app_update 
         esp_wifi
         esp_event 
         esp_littlefs
         esp_system
+        vfs
         freertos
         nvs_flash
         esp_partition
+        esp_driver_spi
+        espressif__w5500
         esp_https_ota
         esp_http_server
         esp_websocket_client

@@ -4,7 +4,10 @@
 #include "esp_log.h"
 #include "esp_event.h"
 #include "esp_eth.h"
-#include "esp_mac.h"
+#include "esp_eth_mac_w5500.h"
+#include "esp_eth_phy_w5500.h"
+#include "driver/spi_master.h"
+#include "esp_netif.h"
 #include "esp_netif.h"
 #include "driver/gpio.h"
 
@@ -50,7 +53,24 @@ static esp_netif_t *s_eth_netif = NULL;
 
 static bool s_connected = false;
 
-static void phy_hard_reset(void);
+// =====================================================
+// W5500 SPI CONFIGURATION
+// =====================================================
+
+#define W5500_SPI_HOST       SPI3_HOST
+
+#define W5500_PIN_INT        9
+#define W5500_PIN_CS         10
+#define W5500_PIN_MOSI       11
+#define W5500_PIN_SCLK       12
+#define W5500_PIN_MISO       13
+#define W5500_PIN_RST        48 //14
+
+#define W5500_SPI_CLOCK_HZ   (500 * 1000)
+
+static bool s_spi_bus_initialized = false;
+
+
 static void update_eth_traffic(void);
 static void ethernet_traffic_task(void *pvParameters);
 
@@ -288,49 +308,35 @@ static void got_ip_event_handler(void *arg, esp_event_base_t event_base, int32_t
 
 
 // =====================================================
-// PHY RESET
-// =====================================================
-
-static void phy_hard_reset(void)
-{
-    gpio_set_level(ETH_RST_PIN, 1);
-
-    vTaskDelay(pdMS_TO_TICKS(10));
-
-    gpio_set_level(ETH_RST_PIN, 0);
-
-    vTaskDelay(pdMS_TO_TICKS(200));
-
-    gpio_set_level(ETH_RST_PIN, 1);
-
-    vTaskDelay(pdMS_TO_TICKS(300));
-
-    ESP_LOGI(TAG, "PHY Reset: DONE");
-}
-
-
-// =====================================================
-// ETHERNET INIT
+// ETHERNET INIT - W5500
 // =====================================================
 
 esp_err_t ethernet_init(void)
 {
-    ESP_LOGI(TAG, "Initializing Ethernet...");
+    ESP_LOGI(TAG, "Initializing W5500 Ethernet...");
 
-    phy_hard_reset();
+    esp_err_t err;
 
-    esp_netif_config_t cfg =
-        ESP_NETIF_DEFAULT_ETH();
+    esp_eth_mac_t *mac = NULL;
+    esp_eth_phy_t *phy = NULL;
+
+
+    // -------------------------------------------------
+    // NETIF
+    // -------------------------------------------------
+
+    esp_netif_config_t cfg = ESP_NETIF_DEFAULT_ETH();
 
     s_eth_netif = esp_netif_new(&cfg);
 
     if (!s_eth_netif) {
-
-        ESP_LOGE(TAG,
-                 "Failed to create Ethernet netif");
-
+        ESP_LOGE(TAG, "Failed to create Ethernet netif");
         return ESP_FAIL;
     }
+
+    // -------------------------------------------------
+    // IP CONFIGURATION
+    // -------------------------------------------------
 
     if (net_cfg.dhcp_enabled) {
 
@@ -338,117 +344,280 @@ esp_err_t ethernet_init(void)
 
     } else {
 
-        ESP_LOGI(TAG,
-                 "Using static IP: %s",
-                 net_cfg.ip);
+        ESP_LOGI(TAG, "Using static IP: %s", net_cfg.ip);
 
         esp_netif_dhcpc_stop(s_eth_netif);
 
-        esp_netif_ip_info_t ip_info;
+        esp_netif_ip_info_t ip_info = {0};
 
-        inet_pton(AF_INET,
-                  net_cfg.ip,
-                  &ip_info.ip);
+        inet_pton(AF_INET, net_cfg.ip, &ip_info.ip);
+        inet_pton(AF_INET, net_cfg.mask, &ip_info.netmask);
+        inet_pton(AF_INET, net_cfg.gateway, &ip_info.gw);
 
-        inet_pton(AF_INET,
-                  net_cfg.mask,
-                  &ip_info.netmask);
+        err = esp_netif_set_ip_info(s_eth_netif, &ip_info);
 
-        inet_pton(AF_INET,
-                  net_cfg.gateway,
-                  &ip_info.gw);
-
-        esp_netif_set_ip_info(
-            s_eth_netif,
-            &ip_info);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to configure static IP: %s",
+                     esp_err_to_name(err));
+            goto fail;
+        }
     }
 
-    eth_esp32_emac_config_t emac_config =
-        ETH_ESP32_EMAC_DEFAULT_CONFIG();
+    // -------------------------------------------------
+    // SPI BUS INITIALIZATION
+    // -------------------------------------------------
 
-    emac_config.smi_gpio.mdc_num = 23;
-    emac_config.smi_gpio.mdio_num = 18;
+    spi_bus_config_t bus_config = {
+        .mosi_io_num = W5500_PIN_MOSI,
+        .miso_io_num = W5500_PIN_MISO,
+        .sclk_io_num = W5500_PIN_SCLK,
 
-    emac_config.clock_config.rmii.clock_mode =
-        EMAC_CLK_EXT_IN;
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
 
-    emac_config.clock_config.rmii.clock_gpio = 0;
+        .max_transfer_sz = 1600,
+    };
 
-    eth_mac_config_t mac_config =
-        ETH_MAC_DEFAULT_CONFIG();
 
-    eth_phy_config_t phy_config =
-        ETH_PHY_DEFAULT_CONFIG();
+    // --- ТЕСТ: Включение внутренних подтяжек для диагностики ---
+gpio_set_pull_mode(W5500_PIN_MISO, GPIO_PULLUP_ONLY);  // MISO должен быть подтянут к 3.3В
+gpio_set_pull_mode(W5500_PIN_CS,   GPIO_PULLUP_ONLY);  // CS неактивен, когда высокий уровень
+gpio_set_pull_mode(W5500_PIN_INT,  GPIO_PULLUP_ONLY);  // INT обычно открытый сток, нужна подтяжка
+gpio_set_pull_mode(W5500_PIN_RST,  GPIO_PULLUP_ONLY);  // RST должен быть высоким для работы
+ESP_LOGI(TAG, "Internal pull-ups on SPI/control pins enabled for test");
+// -------------------------------------------------------------
 
-    phy_config.phy_addr = 1;
-    phy_config.reset_gpio_num = -1;
+    ESP_LOGI(TAG, "Initializing SPI2 for W5500");
 
-    esp_eth_mac_t *mac =
-        esp_eth_mac_new_esp32(
-            &emac_config,
-            &mac_config);
+    err = spi_bus_initialize(
+        W5500_SPI_HOST,
+        &bus_config,
+        SPI_DMA_CH_AUTO
+    );
 
-    esp_eth_phy_t *phy =
-        esp_eth_phy_new_lan87xx(
-            &phy_config);
+    if (err != ESP_OK) {
+
+        ESP_LOGE(TAG, "SPI bus initialization failed: %s",
+                 esp_err_to_name(err));
+
+        goto fail;
+    }
+
+    s_spi_bus_initialized = true;
+
+    // -------------------------------------------------
+    // W5500 SPI DEVICE CONFIGURATION
+    // -------------------------------------------------
+
+    spi_device_interface_config_t spi_devcfg = {
+        .command_bits = 0,
+        .address_bits = 0,
+
+        .mode = 0,
+
+        .clock_speed_hz = W5500_SPI_CLOCK_HZ,
+
+        .spics_io_num = W5500_PIN_CS,
+
+        .queue_size = 20,
+    };
+
+    // -------------------------------------------------
+    // GPIO ISR SERVICE
+    // -------------------------------------------------
+ 
+    err = gpio_install_isr_service(0);
+
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "GPIO ISR service install failed: %s",
+                esp_err_to_name(err));
+        goto fail;
+    }  
+    // -------------------------------------------------
+    // MAC CONFIGURATION
+    // -------------------------------------------------
+
+    eth_mac_config_t mac_config = ETH_MAC_DEFAULT_CONFIG();
+
+    eth_w5500_config_t w5500_config =
+        ETH_W5500_DEFAULT_CONFIG(
+            W5500_SPI_HOST,
+            &spi_devcfg
+        );
+
+    w5500_config.base.int_gpio_num = W5500_PIN_INT;
+    w5500_config.base.poll_period_ms = 0;
+
+    mac = esp_eth_mac_new_w5500(
+        &w5500_config,
+        &mac_config
+    );
+
+    if (!mac) {
+
+        ESP_LOGE(TAG, "Failed to create W5500 MAC");
+
+        err = ESP_FAIL;
+        goto fail;
+    }
+// --- ТЕСТ: Ручной сброс W5500 ---
+if (W5500_PIN_RST >= 0) {
+    gpio_set_direction(W5500_PIN_RST, GPIO_MODE_OUTPUT);
+    gpio_set_level(W5500_PIN_RST, 0); // Удерживаем сброс
+    vTaskDelay(pdMS_TO_TICKS(10));    // Пауза
+    gpio_set_level(W5500_PIN_RST, 1); // Отпускаем сброс
+    vTaskDelay(pdMS_TO_TICKS(100));   // Ждем стабилизации W5500
+    ESP_LOGI(TAG, "Manual hardware reset pulse sent to W5500");
+}
+// ---------------------------------
+    // -------------------------------------------------
+    // PHY CONFIGURATION
+    // -------------------------------------------------
+
+    eth_phy_config_t phy_config = ETH_PHY_DEFAULT_CONFIG();
+
+    phy_config.reset_gpio_num = W5500_PIN_RST;
+
+    phy = esp_eth_phy_new_w5500(&phy_config);
+
+    if (!phy) {
+
+        ESP_LOGE(TAG, "Failed to create W5500 PHY");
+
+        err = ESP_FAIL;
+        goto fail;
+    }
+
+    // -------------------------------------------------
+    // INSTALL ETHERNET DRIVER
+    // -------------------------------------------------
 
     esp_eth_config_t eth_config =
         ETH_DEFAULT_CONFIG(mac, phy);
 
-    esp_err_t err =
-        esp_eth_driver_install(
-            &eth_config,
-            &s_eth_handle);
+    err = esp_eth_driver_install(
+        &eth_config,
+        &s_eth_handle
+    );
 
     if (err != ESP_OK) {
 
-        ESP_LOGE(TAG,
-                 "Ethernet install failed: %s",
+        ESP_LOGE(TAG, "Ethernet install failed: %s",
                  esp_err_to_name(err));
 
-        return err;
+        s_eth_handle = NULL;
+
+        goto fail;
     }
 
-    esp_netif_attach( s_eth_netif, esp_eth_new_netif_glue(s_eth_handle));
+    // -------------------------------------------------
+    // ATTACH NETIF
+    // -------------------------------------------------
+
+    esp_netif_attach(
+        s_eth_netif,
+        esp_eth_new_netif_glue(s_eth_handle)
+    );
+
+    // -------------------------------------------------
+    // EVENT HANDLERS
+    // -------------------------------------------------
 
     ESP_ERROR_CHECK(
         esp_event_handler_register(
             ETH_EVENT,
             ESP_EVENT_ANY_ID,
             &eth_event_handler,
-            NULL));
+            NULL
+        )
+    );
 
-    ESP_ERROR_CHECK(esp_event_handler_register( IP_EVENT,IP_EVENT_ETH_GOT_IP, &got_ip_event_handler, NULL));
+    ESP_ERROR_CHECK(
+        esp_event_handler_register(
+            IP_EVENT,
+            IP_EVENT_ETH_GOT_IP,
+            &got_ip_event_handler,
+            NULL
+        )
+    );
 
-    // RX hook
+    // -------------------------------------------------
+    // RX HOOK
+    // -------------------------------------------------
 
     ESP_ERROR_CHECK(
         esp_eth_update_input_path(
             s_eth_handle,
             eth_input_hook,
-            s_eth_netif));
+            s_eth_netif
+        )
+    );
 
-    // TX hook
+    // -------------------------------------------------
+    // TX HOOK
+    // -------------------------------------------------
 
     struct netif *lwip_netif =
-        esp_netif_get_netif_impl(
-            s_eth_netif);
+        esp_netif_get_netif_impl(s_eth_netif);
 
     if (lwip_netif) {
 
-        s_orig_linkoutput =lwip_netif->linkoutput;
+        s_orig_linkoutput = lwip_netif->linkoutput;
 
-       lwip_netif->linkoutput = eth_tx_hook;
+        lwip_netif->linkoutput = eth_tx_hook;
     }
 
-    ESP_ERROR_CHECK( esp_eth_start(s_eth_handle));
- 
-   // ethernet_start_traffic_monitoring();
-    ESP_LOGI(TAG, "Ethernet started successfully");
+    // -------------------------------------------------
+    // START ETHERNET
+    // -------------------------------------------------
+
+    err = esp_eth_start(s_eth_handle);
+
+    if (err != ESP_OK) {
+
+        ESP_LOGE(TAG, "Ethernet start failed: %s",
+                 esp_err_to_name(err));
+
+        ethernet_deinit();
+
+        return err;
+    }
+
+    ESP_LOGI(TAG, "W5500 Ethernet started successfully");
 
     return ESP_OK;
-}
 
+
+// -----------------------------------------------------
+// ERROR CLEANUP
+// -----------------------------------------------------
+
+fail:
+
+    if (phy) {
+        phy->del(phy);
+    }
+
+    if (mac) {
+        mac->del(mac);
+    }
+
+    if (s_spi_bus_initialized) {
+
+        spi_bus_free(W5500_SPI_HOST);
+
+        s_spi_bus_initialized = false;
+    }
+
+    if (s_eth_netif) {
+
+        esp_netif_destroy(s_eth_netif);
+
+        s_eth_netif = NULL;
+    }
+
+    return err;
+}
 
 // =====================================================
 // DEINIT
@@ -460,8 +629,7 @@ esp_err_t ethernet_deinit(void)
 
         esp_eth_stop(s_eth_handle);
 
-        esp_eth_driver_uninstall(
-            s_eth_handle);
+        esp_eth_driver_uninstall(s_eth_handle);
 
         s_eth_handle = NULL;
     }
@@ -473,11 +641,29 @@ esp_err_t ethernet_deinit(void)
         s_eth_netif = NULL;
     }
 
-    ESP_LOGI(TAG, "Ethernet stopped");
+    s_connected = false;
+
+    s_orig_linkoutput = NULL;
+
+    if (s_spi_bus_initialized) {
+
+        esp_err_t err = spi_bus_free(W5500_SPI_HOST);
+
+        if (err != ESP_OK) {
+
+            ESP_LOGE(TAG, "SPI bus free failed: %s",
+                     esp_err_to_name(err));
+
+            return err;
+        }
+
+        s_spi_bus_initialized = false;
+    }
+
+    ESP_LOGI(TAG, "W5500 Ethernet stopped");
 
     return ESP_OK;
 }
-
 
 // =====================================================
 // STATUS

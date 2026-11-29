@@ -23,7 +23,7 @@ extern "C" {
 
 #define RS485_UART_NUM        2              // UART2
 #define RS485_TX_PIN          17
-#define RS485_RX_PIN          35
+#define RS485_RX_PIN          18
 
 
 // Максимальное количество опрашиваемых устройств

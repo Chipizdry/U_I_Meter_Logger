@@ -303,7 +303,7 @@ void gpio_led_selftest(void)
     const int delay = 450; // мс
 
     // 1. Поочередно включаем каждый LED
-
+  /*
     gpio_set_level(RS485_DE_PIN, 1);
     vTaskDelay(pdMS_TO_TICKS(delay));
     gpio_set_level(RS485_DE_PIN, 0);
@@ -343,6 +343,6 @@ void gpio_led_selftest(void)
     gpio_set_level(GPIO_MODE_CHANGE, 0);
     gpio_set_level(RS485_DE_PIN, 0);
     gpio_set_level(GPIO_LINK_INDICATOR , 0);
-
+*/
     ESP_LOGI(TAG, "LED self-test completed");
 }

@@ -1,6 +1,7 @@
 
-
 dependencies:
-  espressif/cjson: "^1.7.19"
-  espressif/esp_websocket_client: "*"
-  joltwallet/littlefs: "^1.23.3"
+  espressif/cjson: ^1.7.19
+  espressif/esp_websocket_client: '*'
+  joltwallet/littlefs: ^1.23.3
+  espressif/w5500: ^2.0.1
+  espressif/ethernet_init: "^1.4.0"

@@ -11,7 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
-#include "mbedtls/md5.h"
+#include "psa/crypto.h"
 #include "web_server.h"
 
 #define OTA_CHUNK_SIZE 4096
@@ -377,23 +377,48 @@ if (ota_phase == OTA_PHASE_FW && remaining > 0) {
     }
 
     unsigned char md5_bin[16] = {0};
-    if (data_len > 0)
-        mbedtls_md5((uint8_t*)data_start, data_len, md5_bin);
+        size_t md5_len = 0;
 
-    char md5_calc[33];
-    for (int i=0; i<16; i++) sprintf(md5_calc+i*2, "%02x", md5_bin[i]);
+        if (data_len > 0) {
+            psa_status_t status = psa_crypto_init();
 
-    if (md5_ptr && strcasecmp(md5_client, md5_calc) != 0) {
-        ESP_LOGE(TAG, "MD5 MISMATCH %s != %s", md5_client, md5_calc);
-        httpd_resp_set_status(req, "409 Conflict");
-        httpd_resp_send(req, "MD5 MISMATCH", -1);
-        free(buffer); free(boundary_value); free(boundary_marker);
-        return ESP_FAIL;
-    }
+            if (status == PSA_SUCCESS) {
+                status = psa_hash_compute(
+                    PSA_ALG_MD5,
+                    (const uint8_t *)data_start,
+                    (size_t)data_len,
+                    md5_bin,
+                    sizeof(md5_bin),
+                    &md5_len
+                );
+            }
 
-   
+            if (status != PSA_SUCCESS || md5_len != sizeof(md5_bin)) {
+                ESP_LOGE(TAG, "MD5 calculation failed: status=%d, len=%u",
+                        (int)status, (unsigned)md5_len);
 
+                free(buffer);
+                free(boundary_value);
+                free(boundary_marker);
+                return ESP_FAIL;
+            }
+        }
 
+        char md5_calc[33] = {0};
+
+        for (int i = 0; i < 16; i++) {
+            snprintf(md5_calc + i * 2, 3, "%02x", md5_bin[i]);
+        }
+
+            if (md5_ptr && strcasecmp(md5_client, md5_calc) != 0) {
+                ESP_LOGE(TAG, "MD5 MISMATCH %s != %s", md5_client, md5_calc);
+                httpd_resp_set_status(req, "409 Conflict");
+                httpd_resp_send(req, "MD5 MISMATCH", -1);
+                free(buffer); free(boundary_value); free(boundary_marker);
+                return ESP_FAIL;
+            }
+
+        
 
     // ========= Завершение OTA ==========
     if (ota_phase == OTA_PHASE_FW && ota_started && fw_received == fw_total_len) {

@@ -17,6 +17,8 @@
 #include "freertos/task.h"
 #include "freertos/queue.h"
 #include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "cJSON.h"
 #include <stdio.h>
 #include <string.h>
@@ -114,7 +116,7 @@ esp_netif_t *wifi_manager_get_sta_netif(void)
     return sta_netif;
 }
 
-
+/*
 void wifi_manager_init_once(void)
 {
     static bool inited = false;
@@ -137,6 +139,127 @@ void wifi_manager_init_once(void)
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
 
     inited = true;
+}
+    */
+
+void wifi_manager_init_once(void)
+{
+    static bool inited = false;
+
+    if (inited) {
+        ESP_LOGW(TAG, "INIT: WiFi already initialized");
+        return;
+    }
+
+    ESP_LOGW(TAG, "INIT 1: Creating STA netif");
+    sta_netif = esp_netif_create_default_wifi_sta();
+    ESP_LOGW(TAG, "INIT 2: STA netif = %p", sta_netif);
+
+    ESP_LOGW(TAG, "INIT 3: Creating AP netif");
+    ap_netif = esp_netif_create_default_wifi_ap();
+    ESP_LOGW(TAG, "INIT 4: AP netif = %p", ap_netif);
+
+    assert(sta_netif);
+    assert(ap_netif);
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+ESP_LOGW(TAG, "========== WIFI INIT CONFIG ==========");
+ESP_LOGW(TAG, "sizeof(wifi_init_config_t) = %u",
+         (unsigned)sizeof(cfg));
+
+ESP_LOGW(TAG, "magic = 0x%08lx",
+         (unsigned long)cfg.magic);
+
+ESP_LOGW(TAG, "static_rx_buf_num = %d",
+         cfg.static_rx_buf_num);
+
+ESP_LOGW(TAG, "dynamic_rx_buf_num = %d",
+         cfg.dynamic_rx_buf_num);
+
+ESP_LOGW(TAG, "tx_buf_type = %d",
+         cfg.tx_buf_type);
+
+ESP_LOGW(TAG, "static_tx_buf_num = %d",
+         cfg.static_tx_buf_num);
+
+ESP_LOGW(TAG, "dynamic_tx_buf_num = %d",
+         cfg.dynamic_tx_buf_num);
+
+ESP_LOGW(TAG, "rx_mgmt_buf_type = %d",
+         cfg.rx_mgmt_buf_type);
+
+ESP_LOGW(TAG, "rx_mgmt_buf_num = %d",
+         cfg.rx_mgmt_buf_num);
+
+ESP_LOGW(TAG, "cache_tx_buf_num = %d",
+         cfg.cache_tx_buf_num);
+
+ESP_LOGW(TAG, "rx_ba_win = %d",
+         cfg.rx_ba_win);
+
+ESP_LOGW(TAG, "wifi_task_core_id = %d",
+         cfg.wifi_task_core_id);
+
+ESP_LOGW(TAG, "mgmt_sbuf_num = %d",
+         cfg.mgmt_sbuf_num);
+
+ESP_LOGW(TAG, "feature_caps = 0x%llx",
+         (unsigned long long)cfg.feature_caps);
+
+ESP_LOGW(TAG, "wifi_task_stack_size = %d",
+         cfg.wifi_task_stack_size);
+
+ESP_LOGW(TAG, "nvs_enable = %d",
+         cfg.nvs_enable);
+
+ESP_LOGW(TAG, "=====================================");
+    ESP_LOGW(TAG, "INIT 5: Calling esp_wifi_init()");
+    ESP_LOGW(TAG, "Heap before WiFi init:");
+    ESP_LOGW(TAG, "  Free internal 8-bit: %u",
+            (unsigned)heap_caps_get_free_size(
+                MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+
+    ESP_LOGW(TAG, "  Largest internal block: %u",
+            (unsigned)heap_caps_get_largest_free_block(
+                MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+
+    ESP_LOGW(TAG, "  Free 8-bit heap: %u",
+            (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
+
+    ESP_LOGW(TAG, "  Main task stack HWM: %u",
+            (unsigned)uxTaskGetStackHighWaterMark(NULL));
+
+
+    esp_err_t err = esp_wifi_init(&cfg);
+    ESP_LOGW(TAG, "INIT 6: esp_wifi_init returned: %s",
+             esp_err_to_name(err));
+    ESP_ERROR_CHECK(err);
+
+    ESP_LOGW(TAG, "INIT 7: Registering WIFI_EVENT handler");
+    err = esp_event_handler_register(
+        WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, NULL);
+    ESP_ERROR_CHECK(err);
+
+    ESP_LOGW(TAG, "INIT 8: Registering IP_EVENT handler");
+    err = esp_event_handler_register(
+        IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, NULL);
+    ESP_ERROR_CHECK(err);
+
+    ESP_LOGW(TAG, "INIT 9: Calling esp_wifi_start()");
+    err = esp_wifi_start();
+    ESP_LOGW(TAG, "INIT 10: esp_wifi_start returned: %s",
+             esp_err_to_name(err));
+    ESP_ERROR_CHECK(err);
+
+    ESP_LOGW(TAG, "INIT 11: Calling esp_wifi_set_ps()");
+    err = esp_wifi_set_ps(WIFI_PS_NONE);
+    ESP_LOGW(TAG, "INIT 12: esp_wifi_set_ps returned: %s",
+             esp_err_to_name(err));
+    ESP_ERROR_CHECK(err);
+
+    inited = true;
+
+    ESP_LOGW(TAG, "INIT COMPLETE");
 }
 
 void wifi_apply_settings(const wifi_settings_t *cfg)
