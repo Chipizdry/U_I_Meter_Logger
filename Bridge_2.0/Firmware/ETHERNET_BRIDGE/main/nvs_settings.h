@@ -15,7 +15,7 @@ extern "C" {
 #define NETWORK_SETTINGS_VERSION  2
 #define SYSTEM_SETTINGS_VERSION   1
 #define SESSION_SETTINGS_VERSION  1
-#define MODEL_ID                  4
+#define MODEL_ID                  5
 
 typedef struct {
     uint8_t version;
@@ -121,7 +121,6 @@ esp_err_t nvs_clear_uart_settings(void);
 esp_err_t nvs_save_wifi_settings(const wifi_settings_t *settings);
 esp_err_t nvs_load_wifi_settings(wifi_settings_t *settings);
 esp_err_t nvs_clear_wifi_settings(void);
-
 
 // ======== FS сессия ========
 esp_err_t nvs_save_session_settings(const fs_session_t *s);

@@ -1,0 +1,9 @@
+dependencies:
+  idf: '>=5.3'
+description: Common code for WIZnet Ethernet controllers (W5500, W6100)
+repository: git://github.com/espressif/esp-eth-drivers.git
+repository_info:
+  commit_sha: 95435367fc6e4d629488da9753eb4a3a242c860d
+  path: wiznet_common
+url: https://github.com/espressif/esp-eth-drivers/tree/master/wiznet_common
+version: 1.1.0

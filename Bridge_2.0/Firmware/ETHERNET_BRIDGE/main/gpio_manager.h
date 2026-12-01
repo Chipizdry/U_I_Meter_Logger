@@ -17,7 +17,7 @@ extern "C" {
 #define GPIO_NET_LED         6    // Светодиод сети 
 #define GPIO_ERROR_LED       7   // Светодиод ошибок 
 #define GPIO_MODE_CHANGE     3  //8  // Переключение режима RS485-RS232 
-#define GPIO_LINK_INDICATOR  15    // Индикатор связи 
+#define GPIO_LINK_INDICATOR  8//15    // Индикатор связи 
 #define RS485_DE_PIN         21   // RS485 DE pin
 #define ETH_RST_PIN          16   //Phy reset
 
