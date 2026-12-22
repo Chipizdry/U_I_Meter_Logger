@@ -1,0 +1,14 @@
+Output: NC Drill Files
+Type  : NC Drill
+From  : Project [Control.PrjPcb]
+   Generated File[Control-RoundHoles.TXT]
+   Generated File[Control-SlotHoles.TXT]
+   Generated File[Control-RectHoles.TXT]
+   Generated File[Control.LDP]
+   Generated File[Control.DRR]
+
+
+Files Generated   : 5
+Documents Printed : 0
+
+Finished Output Generation At 10:10:21 On 11.12.2026

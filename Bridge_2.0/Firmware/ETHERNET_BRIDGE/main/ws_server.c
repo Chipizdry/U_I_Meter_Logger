@@ -214,11 +214,7 @@ void handle_ws_custom_message(int fd, cJSON *msg) {
     ws_email[sizeof(ws_email) - 1] = '\0';
 
 
-    strncpy(
-        ws_password,
-        password->valuestring,
-        sizeof(ws_password) - 1
-    );
+    strncpy( ws_password, password->valuestring,sizeof(ws_password) - 1);
     ws_password[sizeof(ws_password) - 1] = '\0';
 
 
@@ -327,55 +323,123 @@ esp_err_t ws_handler(httpd_req_t *req) {
 
 
 
-    buf[ws_pkt.len] = '\0';
-    WS_LOG("Received WS payload: %s", buf);
+     buf[ws_pkt.len] = '\0';
 
+    // Не выводим содержимое auth-пакета в лог:
+    // в нём находится секретный токен.
+    WS_LOG("Received WS frame: FD=%d, len=%u", fd,
+           (unsigned)ws_pkt.len);
+
+    // Проверяем регистрацию клиента
     ws_client_t *client_obj = find_client(fd);
-    if (!client_obj) add_client(fd);
+
+    if (!client_obj) {
+        add_client(fd);
+
+        // ВАЖНО: после add_client() получаем указатель заново.
+        client_obj = find_client(fd);
+    }
+
+    // Если свободного слота нет — не продолжаем обработку.
+    if (!client_obj) {
+        ESP_LOGW(TAG, "No client slot available for FD=%d", fd);
+        return ESP_ERR_NO_MEM;
+    }
 
     // Ping/Pong
-    if (strcmp(buf, "ping") == 0) { ws_send_fd(fd, "pong"); return ESP_OK; }
-    if (strcmp(buf, "pong") == 0) return ESP_OK;
+    if (strcmp(buf, "ping") == 0) {
+        ws_send_fd(fd, "pong");
+        return ESP_OK;
+    }
+
+    if (strcmp(buf, "pong") == 0) {
+        return ESP_OK;
+    }
 
     // JSON parse
     log_heap_full("BEFORE CJSON");
-    cJSON *msg = cJSON_Parse(buf);
-    if (!msg) return ESP_OK;
 
-    cJSON *type = cJSON_GetObjectItem(msg, "type");
-    if (type && cJSON_IsString(type) && strcmp(type->valuestring, "auth") == 0) {
-        cJSON *token = cJSON_GetObjectItem(msg, "token");
-        if (token && strcmp(token->valuestring, auth_token) == 0) {
-            client_obj->authorized = true;
-            ws_send_fd(fd, "{\"auth_status\":\"ok\"}");
-            network_notify_ws();
-            vTaskDelay(50);
-            extern void send_pending_scan_results(void);
-            send_pending_scan_results();
-        } else {
-            ws_send_fd(fd, "{\"auth_status\":\"fail\"}");
-            remove_client(fd);
-        }
+    cJSON *msg = cJSON_Parse(buf);
+
+    if (!msg) {
+        ESP_LOGW(TAG, "Invalid JSON received, FD=%d", fd);
+        return ESP_OK;
+    }
+
+    // Корневой элемент должен быть JSON-объектом
+    if (!cJSON_IsObject(msg)) {
+        ESP_LOGW(TAG, "JSON root is not an object, FD=%d", fd);
         cJSON_Delete(msg);
         return ESP_OK;
     }
 
+    cJSON *type = cJSON_GetObjectItemCaseSensitive(msg, "type");
+
+    if (cJSON_IsString(type) &&
+        type->valuestring != NULL &&
+        strcmp(type->valuestring, "auth") == 0) {
+
+        cJSON *token = cJSON_GetObjectItemCaseSensitive(msg, "token");
+
+        // Проверяем тип и содержимое токена до strcmp().
+        bool token_valid =
+            cJSON_IsString(token) &&
+            token->valuestring != NULL &&
+            token->valuestring[0] != '\0' &&
+            auth_token[0] != '\0' &&
+            strcmp(token->valuestring, auth_token) == 0;
+
+        if (token_valid) {
+
+            client_obj->authorized = true;
+
+            ESP_LOGI(TAG, "Local WS client authorized, FD=%d", fd);
+
+            ws_send_fd(fd, "{\"auth_status\":\"ok\"}");
+
+            network_notify_ws();
+
+            vTaskDelay(pdMS_TO_TICKS(50));
+
+            extern void send_pending_scan_results(void);
+            send_pending_scan_results();
+
+        } else {
+
+            ESP_LOGW(TAG, "Local WS authentication failed, FD=%d", fd);
+
+            ws_send_fd(fd, "{\"auth_status\":\"fail\"}");
+            remove_client(fd);
+        }
+
+        cJSON_Delete(msg);
+        return ESP_OK;
+    }
+
+    // Остальные команды разрешены только авторизованным клиентам.
     if (!client_obj->authorized) {
+        ESP_LOGW(TAG, "Unauthorized WS command ignored, FD=%d", fd);
         cJSON_Delete(msg);
         return ESP_OK;
     }
 
     handle_ws_custom_message(fd, msg);
+
     cJSON_Delete(msg);
+
     log_heap_full("AFTER CJSON DELETE");
+
     return ESP_OK;
 }
 
 /* ---------------- CANCEL TEST ACCOUNT ---------------- */
 void cancel_test_account(void) {
     test_account_active = false;
-    strncpy(ws_email, user_cfg.account_login, sizeof(ws_email)-1);
-    strncpy(ws_password, user_cfg.account_password, sizeof(ws_password)-1);
+    strncpy(ws_email, user_cfg.account_login, sizeof(ws_email) - 1);
+    ws_email[sizeof(ws_email) - 1] = '\0';
+
+    strncpy(ws_password, user_cfg.account_password, sizeof(ws_password) - 1);
+    ws_password[sizeof(ws_password) - 1] = '\0';
 
     websocket_disable_reconnect();
     if (client) {

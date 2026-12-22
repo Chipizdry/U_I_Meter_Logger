@@ -1,0 +1,4 @@
+Layer Pairs Export File for PCB: D:\GitHub\U_I_Meter_Logger\Bridge_2.0\PCB\Control\Control.PcbDoc
+LayersSetName=Top_Bot_Thru_Holes|DrillFile=control-roundholes.txt|DrillLayers=gtl,gbl
+LayersSetName=Top_Bot_Slot_Holes|DrillFile=control-slotholes.txt|DrillLayers=gtl,gbl
+LayersSetName=Top_Bot_Rect_Holes|DrillFile=control-rectholes.txt|DrillLayers=gtl,gbl

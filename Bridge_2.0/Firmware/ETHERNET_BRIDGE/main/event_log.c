@@ -1,5 +1,6 @@
 
 
+
 #include "event_log.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -14,16 +15,14 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <time.h>
+#include <inttypes.h>
 
 static const char *TAG = "EVT";
 
-/* =====================================================================
- * Внутренние пороги (все в одном месте)
- * ===================================================================== */
-#define EVT_FLUSH_PERIOD_MS       (10 * 60 * 1000)   // 10 минут
-#define EVT_MIN_COMMIT_GAP_SEC    15                 // не чаще 1 commit / 15 сек
-#define EVT_DEDUP_WINDOW_SEC      300                // 5 минут
-#define EVT_FLUSH_MIN_FREE_HEAP   6000               // не трогаем flash если heap < 6 KB
+#define EVT_FLUSH_PERIOD_MS       (10 * 60 * 1000)   
+#define EVT_MIN_COMMIT_GAP_SEC    15                 
+#define EVT_DEDUP_WINDOW_SEC      300                
+#define EVT_FLUSH_MIN_FREE_HEAP   6000               
 
 typedef struct {
     uint32_t magic;
@@ -35,9 +34,6 @@ typedef struct {
     uint16_t _pad;
 } evt_meta_t;
 
-/* =====================================================================
- * Состояние
- * ===================================================================== */
 static evt_rec_t        s_ring[EVT_LOG_RING_SIZE];
 static size_t           s_head;
 static size_t           s_count;
@@ -53,14 +49,12 @@ static volatile uint32_t s_last_backend_sec;
 static volatile uint32_t s_last_heartbeat_sec;
 static uint32_t s_last_seen_uptime;
 static uint32_t s_last_saved_uptime;
+
 static inline uint32_t now_sec(void)
 {
     return (uint32_t)(esp_timer_get_time() / 1000000ULL);
 }
 
-/* =====================================================================
- * Строки
- * ===================================================================== */
 const char *evt_type_str(evt_type_t t)
 {
     switch (t) {
@@ -79,7 +73,7 @@ const char *evt_type_str(evt_type_t t)
         case EVT_WS_AUTH_FAIL: return "WS_AUTH_FAIL";
         case EVT_BACKEND_SILENT: return "BACKEND_SILENT";
         case EVT_HEARTBEAT_LOST: return "HEARTBEAT_LOST";
-        case EVT_ETH_UP: return "ETH_UP";
+        case EVT_ETH_UP:            return "ETH_UP";
         case EVT_ETH_DOWN: return "ETH_DOWN";
         case EVT_WIFI_UP: return "WIFI_UP";
         case EVT_WIFI_DOWN: return "WIFI_DOWN";
@@ -90,9 +84,26 @@ const char *evt_type_str(evt_type_t t)
         case EVT_HEAP_LOW: return "HEAP_LOW";
         case EVT_HEAP_CRITICAL: return "HEAP_CRITICAL";
         case EVT_SNTP_SYNCED: return "SNTP_SYNCED";
-        case EVT_OTA_START: return "OTA_START";
-        case EVT_OTA_DONE: return "OTA_DONE";
-        case EVT_OTA_FAIL: return "OTA_FAIL";
+        case EVT_OTA_START:          return "OTA_START";
+        case EVT_OTA_DONE:           return "OTA_DONE";
+        case EVT_OTA_FAIL:           return "OTA_FAIL";
+        case EVT_WS_DNS_FAIL:        return "WS_DNS_FAIL";
+        case EVT_WS_DNS_RECOVERED:   return "WS_DNS_RECOVERED";
+        case EVT_WS_INIT_FAIL:       return "WS_INIT_FAIL";
+        case EVT_WS_START_FAIL:      return "WS_START_FAIL";
+        case EVT_WS_TLS_ERROR:       return "WS_TLS_ERROR";
+        case EVT_WS_CERT_ERROR:      return "WS_CERT_ERROR";
+        case EVT_WS_SOCKET_ERROR:    return "WS_SOCKET_ERROR";
+        case EVT_WS_CONNECT_TIMEOUT: return "WS_CONNECT_TIMEOUT";
+        case EVT_WS_REMOTE_CLOSE:    return "WS_REMOTE_CLOSE";
+        case EVT_WS_LOCAL_CLOSE:     return "WS_LOCAL_CLOSE";
+        case EVT_WS_SEND_FAIL:       return "WS_SEND_FAIL";
+        case EVT_WS_RX_OVERFLOW:     return "WS_RX_OVERFLOW";
+        case EVT_WS_RECONNECT_START: return "WS_RECONNECT_START";
+        case EVT_WS_RECONNECT_FAIL:  return "WS_RECONNECT_FAIL";
+        case EVT_WS_RECONNECT_OK:    return "WS_RECONNECT_OK";
+        case EVT_WS_IDLE_TIMEOUT:    return "WS_IDLE_TIMEOUT";
+        case EVT_WS_CLOSE_UNKNOWN:   return "WS_CLOSE_UNKNOWN";
         default: return "?";
     }
 }
@@ -113,9 +124,6 @@ const char *evt_reset_reason_str(uint8_t r)
     }
 }
 
-/* =====================================================================
- * NVS helpers — все *_locked() БЕЗ mutex (вызываются только под ним)
- * ===================================================================== */
 static void meta_load(evt_meta_t *m)
 {
     memset(m, 0, sizeof(*m));
@@ -133,7 +141,7 @@ static void meta_save_locked(void)
     if (nvs_open(EVT_LOG_NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
     evt_meta_t m = {
         .magic            = EVT_LOG_MAGIC,
-        .version          = 3,
+        .version          = 4, // <-- Версия 4
         .seq_counter      = s_seq_counter,
         .boot_counter     = s_boot_id,
         .flushed_seq      = s_flushed_seq,
@@ -157,10 +165,8 @@ static void load_ring_from_nvs(void)
     nvs_close(h);
 }
 
-/* Записать всё, что ещё не во flash. Вызывается ТОЛЬКО под s_mutex. */
 static void flush_dirty_locked(void)
 {
-    /* 1) Обновляем last_seen_uptime текущим uptime — это ключ к boot-loop detection */
     uint32_t now_up = now_sec();
     if (now_up > s_last_seen_uptime) {
         s_last_seen_uptime = now_up;
@@ -191,12 +197,11 @@ static void flush_dirty_locked(void)
         written++;
     }
 
-    /* 2) Сохраняем meta, если записали новые records ИЛИ last_seen_uptime сдвинулся */
     bool meta_dirty = (written > 0) || (s_last_seen_uptime != s_last_saved_uptime);
     if (meta_dirty) {
         evt_meta_t m = {
             .magic            = EVT_LOG_MAGIC,
-            .version          = 3,                      // ← критично
+            .version          = 4, // <-- Версия 4
             .seq_counter      = s_seq_counter,
             .boot_counter     = s_boot_id,
             .flushed_seq      = new_flushed,
@@ -206,15 +211,10 @@ static void flush_dirty_locked(void)
         nvs_commit(h);
         if (written > 0) s_flushed_seq = new_flushed;
         s_last_saved_uptime = s_last_seen_uptime;
-        ESP_LOGD(TAG, "flushed %u records, meta up=%us",
-                 (unsigned)written, (unsigned)s_last_seen_uptime);
     }
     nvs_close(h);
 }
 
-/* =====================================================================
- * Дедупликация и throttle
- * ===================================================================== */
 static bool type_should_dedup(evt_type_t t)
 {
     switch (t) {
@@ -246,8 +246,6 @@ static bool type_is_critical(evt_type_t t)
     }
 }
 
-/* Вызывается под s_mutex. Возвращает true, если запись уже учтена в ring
- * как инкремент счётчика и новую создавать не надо. */
 static bool try_dedup_locked(evt_type_t type, uint8_t reason)
 {
     if (!type_should_dedup(type)) return false;
@@ -260,17 +258,14 @@ static bool try_dedup_locked(evt_type_t type, uint8_t reason)
     if (last->reason != reason) return false;
     if (now_sec() - last->uptime_sec >= EVT_DEDUP_WINDOW_SEC) return false;
 
-    if (last->p1 < 0xFFFF) last->p1++;
+    if (last->p1 < 0xFFFFFFFF) last->p1++; // <-- 32-битный инкремент
 
-    /* Обновим last_seen — событие реально случилось, сессия жива */
     uint32_t now_up = now_sec();
     if (now_up > s_last_seen_uptime) s_last_seen_uptime = now_up;
 
     return true;
 }
 
-/* Вызывается под s_mutex. Только для critical: commit не чаще чем раз в
- * EVT_MIN_COMMIT_GAP_SEC — защита от boot-loop, убивающего flash. */
 static void maybe_flush_critical_locked(evt_type_t type)
 {
     if (!type_is_critical(type)) return;
@@ -282,9 +277,6 @@ static void maybe_flush_critical_locked(evt_type_t type)
     flush_dirty_locked();
 }
 
-/* =====================================================================
- * Периодическая задача flush
- * ===================================================================== */
 static void evt_flush_task(void *arg)
 {
     ESP_LOGI(TAG, "flush task started (period=%d ms)", EVT_FLUSH_PERIOD_MS);
@@ -294,9 +286,6 @@ static void evt_flush_task(void *arg)
     }
 }
 
-/* =====================================================================
- * Public: init
- * ===================================================================== */
 esp_err_t evt_log_init(void)
 {
     if (s_ready) return ESP_OK;
@@ -306,23 +295,13 @@ esp_err_t evt_log_init(void)
     evt_meta_t m;
     meta_load(&m);
 
-    /* Миграция v0 → v2 (сломаная схема ключей) */
-    if (m.magic == EVT_LOG_MAGIC && m.version < 2) {
+    // Если версия схемы не совпадает (например, старые данные), стираем всё (чистый старт)
+    if (m.magic == EVT_LOG_MAGIC && m.version != 4) {
         nvs_handle_t h;
         if (nvs_open(EVT_LOG_NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
             nvs_erase_all(h); nvs_commit(h); nvs_close(h);
         }
-        ESP_LOGW(TAG, "evt_log: migrate schema v%u -> v2 (erased)", (unsigned)m.version);
-        memset(&m, 0, sizeof(m));
-    }
-
-    /* Миграция v2 → v3 (добавлено last_seen_uptime) */
-    if (m.magic == EVT_LOG_MAGIC && m.version == 2) {
-        nvs_handle_t h;
-        if (nvs_open(EVT_LOG_NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
-            nvs_erase_all(h); nvs_commit(h); nvs_close(h);
-        }
-        ESP_LOGW(TAG, "evt_log: migrate schema v2 -> v3 (erased)");
+        ESP_LOGW(TAG, "evt_log: schema version mismatch (v%u != v4), erasing for clean start", (unsigned)m.version);
         memset(&m, 0, sizeof(m));
     }
 
@@ -341,8 +320,6 @@ esp_err_t evt_log_init(void)
     s_ready = true;
     meta_save_locked();
 
-    /* ПРАВИЛЬНЫЙ boot-loop detect: смотрим, сколько прожила предыдущая
-     * сессия (max uptime), а не uptime BOOT-записи (тот всегда ~0). */
     bool boot_loop = false;
     if (m.boot_counter > 0 && s_last_seen_uptime < 15) {
         boot_loop = true;
@@ -356,11 +333,10 @@ esp_err_t evt_log_init(void)
     if (!boot_loop) {
         evt_log(EVT_BOOT, (uint8_t)rr, heap_kb);
     } else {
-        /* Накапливаем счётчик в последней BOOT-записи */
         if (s_count > 0) {
             size_t li = (s_head + EVT_LOG_RING_SIZE - 1) % EVT_LOG_RING_SIZE;
             evt_rec_t *last = &s_ring[li];
-            if (last->type == EVT_BOOT && last->p1 < 0xFFFF) {
+            if (last->type == EVT_BOOT && last->p1 < 0xFFFFFFFF) {
                 last->p1++;
                 if ((int16_t)(last->seq - s_flushed_seq) <= 0) {
                     s_flushed_seq = last->seq - 1;
@@ -371,28 +347,23 @@ esp_err_t evt_log_init(void)
 
     ESP_LOGW(TAG, "boot #%u reset=%s heap=%ukB prev_seen_uptime=%us%s",
              s_boot_id, evt_reset_reason_str((uint8_t)rr), heap_kb,
-             (unsigned)m.last_seen_uptime,
-             boot_loop ? "  [BOOT-LOOP]" : "");
+             (unsigned)m.last_seen_uptime, boot_loop ? "  [BOOT-LOOP]" : "");
 
     evt_log_dump();
     xTaskCreate(evt_flush_task, "evt_flush", 3072, NULL, 3, NULL);
     return ESP_OK;
 }
 
-/* =====================================================================
- * Public: запись
- * ===================================================================== */
-void evt_log(evt_type_t type, uint8_t reason, uint16_t p1)
+void evt_log(evt_type_t type, uint8_t reason, uint32_t p1)
 {
     evt_log2(type, reason, p1, 0);
 }
 
-void evt_log2(evt_type_t type, uint8_t reason, uint16_t p1, uint16_t p2)
+void evt_log2(evt_type_t type, uint8_t reason, uint32_t p1, uint32_t p2)
 {
     if (!s_ready) return;
     if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(200)) != pdTRUE) return;
 
-    /* Дедупликация: если такое же событие было < 5 мин назад — инкрементим p1 */
     if (try_dedup_locked(type, reason)) {
         maybe_flush_critical_locked(type);
         xSemaphoreGive(s_mutex);
@@ -427,9 +398,6 @@ void evt_log_flush(void)
     xSemaphoreGive(s_mutex);
 }
 
-/* =====================================================================
- * Public: чтение
- * ===================================================================== */
 size_t evt_log_read(evt_rec_t *out, size_t max_count, uint16_t since_seq)
 {
     if (!s_ready || !out || !max_count) return 0;
@@ -455,7 +423,7 @@ void evt_log_dump(void)
              (unsigned)n, s_boot_id);
     for (size_t i = 0; i < n; i++) {
         evt_rec_t *r = &snap[i];
-        ESP_LOGW(TAG, "#%u boot=%u up=%lus ep=%lu %s(rs=%u) p1=%u p2=%u",
+        ESP_LOGW(TAG, "#%u boot=%u up=%lus ep=%lu %s(rs=%u) p1=%"PRIu32" p2=%"PRIu32,
                  r->seq, r->boot_id, (unsigned long)r->uptime_sec,
                  (unsigned long)r->epoch_sec,
                  evt_type_str((evt_type_t)r->type),
@@ -492,7 +460,7 @@ char *evt_log_to_json(size_t max_count)
         if (i) buf[pos++] = ',';
         pos += snprintf(buf + pos, cap - pos,
             "{\"seq\":%u,\"boot\":%u,\"up\":%lu,\"ep\":%lu,"
-            "\"type\":\"%s\",\"reason\":%u,\"p1\":%u,\"p2\":%u}",
+            "\"type\":\"%s\",\"reason\":%u,\"p1\":%"PRIu32",\"p2\":%"PRIu32"}",
             r->seq, r->boot_id, (unsigned long)r->uptime_sec,
             (unsigned long)r->epoch_sec, evt_type_str((evt_type_t)r->type),
             r->reason, r->p1, r->p2);
@@ -503,14 +471,9 @@ char *evt_log_to_json(size_t max_count)
     return buf;
 }
 
-/* =====================================================================
- * Public: activity
- * ===================================================================== */
 void evt_mark_ws_rx(void)          { s_last_ws_rx_sec     = now_sec(); }
-void evt_mark_backend_request(void){ s_last_backend_sec   = now_sec();
-                                     s_last_ws_rx_sec     = now_sec(); }
-void evt_mark_heartbeat(void)     { s_last_heartbeat_sec = now_sec();
-                                     s_last_ws_rx_sec     = now_sec(); }
+void evt_mark_backend_request(void){ s_last_backend_sec   = now_sec(); s_last_ws_rx_sec = now_sec(); }
+void evt_mark_heartbeat(void)     { s_last_heartbeat_sec = now_sec(); s_last_ws_rx_sec = now_sec(); }
 
 uint32_t evt_sec_since_ws_rx(void)
 {
@@ -529,7 +492,5 @@ uint32_t evt_sec_since_heartbeat(void)
 }
 
 uint16_t evt_boot_id(void) { return s_boot_id; }
-
-
 
 

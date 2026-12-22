@@ -94,22 +94,48 @@ const char *watchdog_reason_str(wdt_reason_t r)
     }
 }
 
+
 static const char *esp_reset_reason_str(esp_reset_reason_t r)
 {
     switch (r) {
-        case ESP_RST_POWERON:   return "POWERON";
-        case ESP_RST_EXT:       return "EXT";
-        case ESP_RST_SW:        return "SW";
-        case ESP_RST_PANIC:     return "PANIC";
-        case ESP_RST_INT_WDT:   return "INT_WDT";
-        case ESP_RST_TASK_WDT:  return "TASK_WDT";
-        case ESP_RST_WDT:       return "WDT";
-        case ESP_RST_BROWNOUT:  return "BROWNOUT";
-        case ESP_RST_DEEPSLEEP: return "DEEPSLEEP";
-        default:                return "UNKNOWN";
+        case ESP_RST_UNKNOWN:      return "UNKNOWN";
+        case ESP_RST_POWERON:      return "POWERON";
+        case ESP_RST_EXT:          return "EXT";
+        case ESP_RST_SW:           return "SOFTWARE";
+        case ESP_RST_PANIC:        return "PANIC";
+        case ESP_RST_INT_WDT:      return "INT_WDT";
+        case ESP_RST_TASK_WDT:     return "TASK_WDT";
+        case ESP_RST_WDT:          return "WDT";
+        case ESP_RST_DEEPSLEEP:    return "DEEPSLEEP";
+        case ESP_RST_BROWNOUT:     return "BROWNOUT";
+        case ESP_RST_SDIO:         return "SDIO";
+        case ESP_RST_USB:          return "USB";
+        case ESP_RST_JTAG:         return "JTAG";
+        case ESP_RST_EFUSE:        return "EFUSE";
+        case ESP_RST_PWR_GLITCH:   return "PWR_GLITCH";
+        case ESP_RST_CPU_LOCKUP:   return "CPU_LOCKUP";
+        default:                  return "UNRECOGNIZED";
     }
 }
-
+/*
+        Код	Причина         	Значение
+        0	UNKNOWN	            Неизвестная причина
+        1	POWERON	            Включение питания
+        2	EXT         	    Внешний сброс
+        3	SOFTWARE	        Программный сброс
+        4	PANIC	            Авария / исключение CPU
+        5	INT_WDT         	Interrupt Watchdog
+        6	TASK_WDT	        Task Watchdog
+        7	WDT	                Другой аппаратный Watchdog
+        8	DEEPSLEEP	        Выход из Deep Sleep
+        9	BROWNOUT	        Просадка питания
+        10	SDIO	            Сброс через SDIO
+        11	USB	                Сброс, связанный с USB
+        12	JTAG            	Сброс через JTAG
+        13	EFUSE	            Сброс, связанный с eFuse
+        14	PWR_GLITCH         	Power glitch
+        15	CPU_LOCKUP      	Зависание CPU
+*/
 static int64_t now_ms(void)
 {
     return esp_timer_get_time() / 1000;
@@ -286,7 +312,7 @@ static void trigger_reboot(wdt_reason_t reason)
 {
     ESP_LOGE(TAG, ">>> WATCHDOG REBOOT: %s <<<", watchdog_reason_str(reason));
     save_crash_info(reason);
-    evt_log(EVT_WDT_REBOOT, (uint8_t)reason, (uint16_t)(now_ms() / 60000));  
+    evt_log(EVT_WDT_REBOOT, (uint8_t)reason, (uint32_t)(now_ms() / 1000));
     evt_log_flush(); 
     /* Дать UART-логу выйти в порт и сообщению — уйти в WS (если ещё жив). */
     if (ws_connected) {
@@ -471,9 +497,8 @@ esp_err_t watchdog_start(void)
                  (unsigned)st.namespace_count);              // <-- NEW
     }                                                        // <-- NEW
 
-    ESP_LOGW(TAG, "ESP reset reason at boot: %d (%s)",
-             (int)esp_reset_reason(),
-             esp_reset_reason_str(esp_reset_reason()));
+    esp_reset_reason_t reset_reason = esp_reset_reason();
+    ESP_LOGW(TAG, "ESP reset reason at boot: %d (%s)",(int)reset_reason,esp_reset_reason_str(reset_reason));
 
     /* Прочитать сохранённый контекст последнего сбоя */
     watchdog_dump_last_crash();

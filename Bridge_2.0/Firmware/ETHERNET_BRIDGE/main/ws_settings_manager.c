@@ -142,13 +142,7 @@ esp_err_t ws_settings_apply_account(cJSON *account, user_settings_t *cfg)
         );
     }
 
-    ESP_LOGI(
-        TAG,
-        "Account applied: node_name='%s', login='%s'",
-        cfg->node_name,
-        cfg->account_login
-    );
-
+    ESP_LOGI( TAG, "Account applied: node_name='%s', login='%s'",cfg->node_name,cfg->account_login);
     esp_err_t err = ws_settings_save_account(cfg);
 
     if (account_json_allocated)
